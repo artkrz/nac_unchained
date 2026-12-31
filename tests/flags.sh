@@ -102,5 +102,20 @@ fresh; touch "$W/nac/no-reboot"
 run '' install-all.sh 01 --firmware=$FW --reboot;          check "reboot refused" 1 "in 01 ;reboot;"
 fresh; run '' install-all.sh 01 --firmware=$FW --reboot --no-reboot; check "both reboot flags" 1 ""
 
+# --- uninstall-all.sh
+have() { fresh; mkdir -p "$W/nac/opt/nac-unchained/features/01-x"; }
+have; run '1\ny\nn\n' uninstall-all.sh;       check "remove: dialog" 0 "un 01;"
+have; run 'y\n' uninstall-all.sh 01;          check "remove: reboot typed" 0 "un 01;reboot;"
+have; run '' uninstall-all.sh 01;             check "remove: no input" 0 "un 01;"
+have; run 'y\n' uninstall-all.sh --no-reboot 1; check "remove: no reboot" 0 "un 01;"
+have; run '' uninstall-all.sh 01 --reboot;    check "remove: reboot" 0 "un 01;reboot;"
+have; touch "$W/nac/fail-01"; run '' uninstall-all.sh 01 --reboot; check "remove: failed" 1 ""
+have; touch "$W/nac/fail-04"; run '' uninstall-all.sh 01 04 --reboot
+check "remove: no reboot after a failure" 1 "un 01;" "not rebooting"
+have; touch "$W/nac/no-reboot"; run '' uninstall-all.sh 01 --reboot; check "remove: reboot refused" 1 "un 01;reboot;"
+have; run '' uninstall-all.sh 01 --bogus;     check "remove: unknown flag" 1 "" "--bogus"
+have; run '' uninstall-all.sh 01 --reboot --no-reboot; check "remove: both reboot flags" 1 ""
+have; run '' uninstall-all.sh --no-reboot;    check "remove: flags, no numbers, no input" 1 ""
+have; run '' uninstall-all.sh;                check "remove: dialog without input" 0 ""
 
 echo; [ "$BAD" = 0 ] && echo "all passed" || { echo "$BAD failed"; exit 1; }
