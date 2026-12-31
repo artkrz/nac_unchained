@@ -78,4 +78,29 @@ fresh; run '' 01_One/install.sh;                    check "single installer, no 
 fresh; run 'y\n' install-all.sh 01 --bogus;         check "unknown flag" 1 "" "--bogus"
 fresh; run '' install-all.sh --firmware=$FW;        check "flags, no numbers, no input" 1 ""
 
+# --- base
+for b in CIROCCO-3008FL cirocco-3008fl base-cirocco-3008fl; do
+    fresh; run '' install-all.sh 6 --firmware=$FW --base=$b; check "base $b" 0 "in 06 cirocco-3008fl;"
+done
+fresh; run '' install-all.sh 06 --firmware=$FW --base=2;   check "base by number" 0 "in 06 2;"
+fresh; cp "$W/pkg/06_Six/bases/base-cirocco-508.config" "$W/pkg/06_Six/bases/mine.config"
+run '' install-all.sh 06 --firmware=$FW --base=mine;       check "a base of one's own" 0 "in 06 mine;"
+for b in nope 99 ''; do
+    fresh; run '' install-all.sh 01 06 --firmware=$FW --base=$b; check "no such base: '$b'" 1 "" "CIROCCO-3008FL"
+done
+fresh; run '' install-all.sh 01 --firmware=$FW --base=CIROCCO-508; check "base without 06" 1 "" "06"
+fresh; mkdir -p "$W/nac/opt/nac-unchained/features/04-x"
+run '01 06\n' install-all.sh --firmware=$FW --base=CIROCCO-508;    check "base, 06 left out" 1 "" "06"
+fresh; run '' install-all.sh 06 --firmware=$FW;            check "no base, no input" 0 "in 06 ;" "no answer"
+fresh; run 'y\n3\nn\n' install-all.sh 06;                  check "base typed as before" 0 "in 06 3;"
+# --- reboot
+fresh; run 'y\n' install-all.sh 01 --firmware=$FW --no-reboot; check "no reboot" 0 "in 01 ;"
+fresh; run '' install-all.sh 01 --firmware=$FW --reboot;   check "reboot" 0 "in 01 ;reboot;"
+fresh; touch "$W/nac/fail-06"
+run '' install-all.sh 01 06 --firmware=$FW --reboot;       check "no reboot after a failure" 1 "in 01 ;" "not rebooting"
+fresh; touch "$W/nac/no-reboot"
+run '' install-all.sh 01 --firmware=$FW --reboot;          check "reboot refused" 1 "in 01 ;reboot;"
+fresh; run '' install-all.sh 01 --firmware=$FW --reboot --no-reboot; check "both reboot flags" 1 ""
+
+
 echo; [ "$BAD" = 0 ] && echo "all passed" || { echo "$BAD failed"; exit 1; }

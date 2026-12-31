@@ -11,6 +11,8 @@
 #                                  asks only the yes for the firmware
 # Flags (in any order with numbers): --firmware=VERSION, --base=NAME,
 # --reboot, --no-reboot. The firmware flag answers the yes for that version.
+# --base names the settings for 06; --no-reboot skips the reboot question,
+# --reboot reboots without asking when everything that ran succeeded.
 # Before anything is installed the script shows which firmware the NAC runs: the
 # name in /etc/os-release and the version recognised by the files
 # (_framework/fw-detect.sh), whether the features are tried on a live NAC with
@@ -23,7 +25,8 @@
 # Each feature is installed by its own install.sh, exactly as when it is run
 # alone (features do not depend on each other). The installers are told not to
 # ask for a reboot and get no input at all, so none of them can stop the next
-# one; ONE reboot question comes at the end, after all of them.
+# one; ONE reboot question comes at the end, after all of them, unless a flag
+# already answered it.
 # What a feature is called and does is in the file about.txt of its folder:
 #     NAME=its name   INFO=one line   ALT=NN (a feature it is never installed
 #     together with - an alternative, like 04 and 06)
@@ -107,8 +110,43 @@ answer_of() {  # NN -> the answer given to that feature's own question (nothing 
     done
     return 0
 }
+base_answer() { # VALUE -> the answer for 06, a number of about.txt or a name from bases/; 1 = no such base
+    ba_a=$(printf '%s\n' "$1" | sed 's/[^!-~]//g' | tr 'A-Z' 'a-z')
+    ba_a=${ba_a%.config}; ba_a=${ba_a#base-}
+    case "$ba_a" in
+        '') return 1 ;;
+        *[!0-9]*) ;;
+        *) has "$ba_a" "$(about 06 ASK_ANSWERS)" || return 1
+            printf '%s\n' "$ba_a"; return 0 ;;
+    esac
+    ba_d=$(folder_of 06)
+    [ -n "$ba_d" ] || return 1
+    for ba_f in "${ba_d}bases"/*.config; do
+        [ -f "$ba_f" ] || continue
+        ba_n=$(printf '%s\n' "${ba_f##*/}" | sed 's/[^!-~]//g' | tr 'A-Z' 'a-z')
+        ba_n=${ba_n%.config}; ba_n=${ba_n#base-}
+        if [ "$ba_a" = "$ba_n" ]; then printf '%s\n' "$ba_n"; return 0; fi
+    done
+    return 1
+}
+pick_base() {   # NN... -> ANSWERS with the base named by the flag; checked before the yes for the firmware
+    [ "$PICKED_BASE" = 1 ] || return 0
+    has 06 "$*" || die "--base= needs feature 06 among the chosen features - nothing installed"
+    pb_answer=$(base_answer "$PICK_BASE") || {
+        pb_d=$(folder_of 06); pb_names=""
+        for pb_f in "${pb_d}bases"/*.config; do
+            [ -f "$pb_f" ] || continue
+            pb_n=$(printf '%s\n' "${pb_f##*/}" | sed 's/[^!-~]//g' | tr 'A-Z' 'a-z')
+            pb_n=${pb_n%.config}; pb_n=${pb_n#base-}
+            pb_names="$pb_names $(printf '%s\n' "$pb_n" | tr 'a-z' 'A-Z')"
+        done
+        die "unknown base: '$PICK_BASE'. Known bases:$pb_names - nothing installed"
+    }
+    ANSWERS="06=$pb_answer"
+}
 questions() {  # NN... -> ANSWERS (words "NN=answer"): the own question of each of these features that has one
     for qs_n in "$@"; do
+        [ -z "$(answer_of "$qs_n")" ] || continue
         qs_q=$(about "$qs_n" ASK)
         qs_a=$(about "$qs_n" ASK_ANSWERS | sed 's/[^A-Za-z0-9 ]//g')
         [ -n "$qs_q" ] && [ -n "$(echo $qs_a)" ] || continue
@@ -123,7 +161,10 @@ questions() {  # NN... -> ANSWERS (words "NN=answer"): the own question of each 
         qs_t=$(about "$qs_n" ASK_ENTER)
         printf '  just Enter = %s\n' "${qs_t:-no answer}"
         while :; do
-            ask "Your answer ($(echo $qs_a | sed 's/ /, /g'), or just Enter): " || break
+            ask "Your answer ($(echo $qs_a | sed 's/ /, /g'), or just Enter): " || {
+                say "$qs_n: no answer - ${qs_t:-no answer}"
+                break
+            }
             qs_v=$(printf '%s\n' "$ANSWER" | sed 's/ //g')
             [ -n "$qs_v" ] || break
             if has "$qs_v" "$qs_a"; then ANSWERS="$ANSWERS $qs_n=$qs_v"; break; fi
@@ -204,6 +245,14 @@ resolve() {    # takes out of SEL what cannot be installed now; 1 = no answer to
     return 0
 }
 
+do_reboot() {
+    sync
+    # the NAC's reboot finds D-Bus only through this variable, and a shell that did not read /etc/profile has none
+    if DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket reboot; then return 0; fi
+    say "!! the NAC did not take the reboot. By hand: sync; systemctl --force reboot"
+    return 1
+}
+
 # the numbers of the feature folders here that have an installer, in order
 ALL=$(for d in "$HERE"/[0-9][0-9]_*/; do [ -f "${d}install.sh" ] && basename "$d" | cut -c1-2; done | sort -u | tr '\n' ' ')
 
@@ -226,6 +275,7 @@ for arg in "$@"; do
 done
 set -f; set -- $NUMS; set +f
 
+ANSWERS=""
 if [ $# -eq 0 ]; then
     [ -n "$ALL" ] || { say "no feature folder with an install.sh next to this script"; exit 1; }
     show_list
@@ -237,6 +287,7 @@ if [ $# -eq 0 ]; then
         if [ "$FLAGS" = 1 ] && [ "$ENDED" = 1 ]; then die "no answer - nothing installed"; fi
         say "no answer - nothing installed"; exit 0
     }
+    pick_base $SEL
     [ -n "$SEL" ] || { say "nothing left to install"; exit 0; }
     echo
     say "To install:"
@@ -271,6 +322,7 @@ else
             exit 1
         fi
     done
+    pick_base "$@"
     fw_confirm "$*" "$HERE" $(for n in "$@"; do has "$n" "$ALL" && printf '%s ' "$n"; done)
     case $? in
         0) ;;
@@ -283,7 +335,6 @@ NACU_FW_OK=$FW_VERSION
 export NACU_FW_OK
 
 # the features' own questions: all of them before the first installer runs
-ANSWERS=""
 if [ -z "$R" ] || [ "${NACU_ASK_FEATURES:-0}" = 1 ]; then questions "$@"; fi
 
 rc=0; DONE=""; FAILED=""
@@ -326,12 +377,16 @@ echo
 say "done (rc=$rc). A reboot applies everything."
 if [ -n "$R" ] && [ "${NACU_ASK_REBOOT:-0}" != 1 ]; then exit $rc; fi
 [ -n "$DONE" ] || exit $rc          # nothing was installed: no reboot to offer
+case "$REBOOT" in
+    no) exit $rc ;;
+    yes)
+        if [ "$rc" != 0 ]; then say "!! not rebooting: something failed"; exit $rc; fi
+        do_reboot || exit 1
+        exit $rc ;;
+esac
 ask "[NAC UNCHAINED] Reboot the NAC now? [y/N] "
 # over telnet the answer may arrive as "y" + carriage return: anything that starts with y counts
-# the NAC's reboot finds D-Bus only through this variable, and a shell that did not read /etc/profile has none
 case "$ANSWER" in
-    [yY]*) sync
-        DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket reboot ||
-            say "!! the NAC did not take the reboot. By hand: sync; systemctl --force reboot" ;;
+    [yY]*) do_reboot ;;
 esac
 exit $rc
