@@ -1,6 +1,7 @@
 #!/bin/sh
 # ============================================================================
-# NAC UNCHAINED - install several features in one go (version 4, 18.12: which
+# NAC UNCHAINED - install several features in one go (version 5, 31.12: flags
+# and no answer at the firmware question is an error; version 4, 18.12: which
 # firmware the NAC runs is shown and the yes is asked for it; version 3, 13.12:
 # a feature's own question is asked here; version 2, 22.11: a dialog)
 #     sh install-all.sh            shows every feature in this folder - its name,
@@ -8,11 +9,14 @@
 #                                  asks which to install
 #     sh install-all.sh 01 03      installs these (any combination, any order);
 #                                  asks only the yes for the firmware
+# Flags (in any order with numbers): --firmware=VERSION, --base=NAME,
+# --reboot, --no-reboot. The firmware flag answers the yes for that version.
 # Before anything is installed the script shows which firmware the NAC runs: the
 # name in /etc/os-release and the version recognised by the files
 # (_framework/fw-detect.sh), whether the features are tried on a live NAC with
 # it, which of the chosen ones are made for it (FIRMWARE= in about.txt) - and
-# asks: Install these on firmware ...? [y/N]. Nothing is installed without y.
+# asks: Install these on firmware ...? [y/N]. The flag --firmware=VERSION can
+# give the yes instead; its version must match this NAC's files.
 # The version that got the yes goes to every installer in NACU_FW_OK: an
 # installer does not ask again, but installs nothing when the NAC's files say
 # another version.
@@ -36,7 +40,7 @@
 # With numbers on the command line two alternatives together are refused
 # before anything is installed.
 # Exit code: 0 when every installer that ran succeeded (also when nothing was
-# chosen), 1 otherwise.
+# chosen), 1 otherwise. No answer at the firmware question is an error.
 # NACU_ROOT is only for tests on a PC (empty on the NAC); there the reboot
 # question is asked only with NACU_ASK_REBOOT=1, the features' own questions
 # only with NACU_ASK_FEATURES=1 and the yes for the firmware with numbers on the
@@ -46,6 +50,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 R=${NACU_ROOT:-}
 BASE=$R/opt/nac-unchained
 say() { echo "[NAC UNCHAINED] $*"; }
+die() { say "ERROR: $*" >&2; exit 1; }
 [ -n "$R" ] || [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 [ -f "$HERE/_framework/fw-detect.sh" ] ||
     { echo "[NAC UNCHAINED] ERROR: _framework/fw-detect.sh not found - copy the whole NAC_UNCHAINED folder" >&2; exit 1; }
@@ -90,6 +95,7 @@ ask() {        # PROMPT -> ANSWER (only its printable characters: telnet may add
         return 0
     fi
     echo
+    ENDED=1
     return 1
 }
 drop() {       # WORD LIST -> LIST without WORD
@@ -201,21 +207,51 @@ resolve() {    # takes out of SEL what cannot be installed now; 1 = no answer to
 # the numbers of the feature folders here that have an installer, in order
 ALL=$(for d in "$HERE"/[0-9][0-9]_*/; do [ -f "${d}install.sh" ] && basename "$d" | cut -c1-2; done | sort -u | tr '\n' ' ')
 
+FLAGS=0; ENDED=0; REBOOT=""; PICK_BASE=""; PICKED_BASE=0; NUMS=""
+for arg in "$@"; do
+    case "$arg" in
+        --firmware=*) FLAGS=1 ;;
+        --base=*|base=*) FLAGS=1; PICK_BASE=${arg#*=}; PICKED_BASE=1 ;;
+        --reboot)
+            FLAGS=1
+            [ "$REBOOT" != no ] || die "--reboot and --no-reboot cannot be used together"
+            REBOOT=yes ;;
+        --no-reboot)
+            FLAGS=1
+            [ "$REBOOT" != yes ] || die "--reboot and --no-reboot cannot be used together"
+            REBOOT=no ;;
+        -*) die "unknown flag: $arg. Flags: --firmware=VERSION --base=NAME --reboot --no-reboot" ;;
+        *) NUMS="$NUMS $arg" ;;
+    esac
+done
+set -f; set -- $NUMS; set +f
+
 if [ $# -eq 0 ]; then
     [ -n "$ALL" ] || { say "no feature folder with an install.sh next to this script"; exit 1; }
     show_list
-    choose || { say "nothing chosen - nothing installed"; exit 0; }
-    resolve || { say "no answer - nothing installed"; exit 0; }
+    choose || {
+        if [ "$FLAGS" = 1 ] && [ "$ENDED" = 1 ]; then die "no answer - nothing installed"; fi
+        say "nothing chosen - nothing installed"; exit 0
+    }
+    resolve || {
+        if [ "$FLAGS" = 1 ] && [ "$ENDED" = 1 ]; then die "no answer - nothing installed"; fi
+        say "no answer - nothing installed"; exit 0
+    }
     [ -n "$SEL" ] || { say "nothing left to install"; exit 0; }
     echo
     say "To install:"
     for n in $SEL; do printf '  %s  %s\n' "$n" "$(name_of "$n")"; done
     echo
-    fw_detect
-    fw_show
-    fw_made "$HERE" $SEL
-    ask "[NAC UNCHAINED] Install these on $(fw_text)? [y/N] "
-    case "$ANSWER" in [yY]*) ;; *) say "nothing installed"; exit 0 ;; esac
+    if [ -n "$FW_FLAG" ]; then
+        fw_confirm "$SEL" "$HERE" $SEL || exit 1
+    else
+        fw_detect
+        fw_show
+        fw_made "$HERE" $SEL
+        ask "[NAC UNCHAINED] Install these on $(fw_text)? [y/N] "
+        [ "$ENDED" != 1 ] || die "no answer - nothing installed. Without questions: --firmware=VERSION (this NAC: $FW_VERSION)"
+        case "$ANSWER" in [yY]*) ;; *) say "nothing installed"; exit 0 ;; esac
+    fi
     set -- $SEL
 else
     # numbers on the command line: no questions but the yes for the firmware. "1" means "01";
